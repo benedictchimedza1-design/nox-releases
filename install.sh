@@ -109,12 +109,14 @@ main() {
 
   if [ "$NOX_VERSION" = "latest" ]; then
     base_url="https://github.com/${NOX_RELEASE_REPO}/releases/latest/download"
+    raw_ref="main"
   else
     case "$NOX_VERSION" in
       v*) tag="$NOX_VERSION" ;;
       *) tag="v$NOX_VERSION" ;;
     esac
     base_url="https://github.com/${NOX_RELEASE_REPO}/releases/download/${tag}"
+    raw_ref="$tag"
   fi
 
   tmp_dir="$(mktemp -d)"
@@ -123,13 +125,23 @@ main() {
   log "Detected target: ${asset_name}"
   log "Downloading ${asset_name} from ${base_url}..."
 
-  download_file "${base_url}/${asset_name}" "${tmp_dir}/${asset_name}"
-
-  if download_file "${base_url}/checksums.txt" "${tmp_dir}/checksums.txt" 2>/dev/null; then
-    expected_sha="$(awk -v target="$asset_name" '$2 == target {print $1}' "${tmp_dir}/checksums.txt" | head -n 1)"
-    if [ -n "$expected_sha" ]; then
-      verify_sha256 "${tmp_dir}/${asset_name}" "$expected_sha"
-      log "SHA-256 checksum verified."
+  installed_mode="binary"
+  if download_file "${base_url}/${asset_name}" "${tmp_dir}/${asset_name}" 2>/dev/null; then
+    if download_file "${base_url}/checksums.txt" "${tmp_dir}/checksums.txt" 2>/dev/null; then
+      expected_sha="$(awk -v target="$asset_name" '$2 == target {print $1}' "${tmp_dir}/checksums.txt" | head -n 1)"
+      if [ -n "$expected_sha" ]; then
+        verify_sha256 "${tmp_dir}/${asset_name}" "$expected_sha"
+        log "SHA-256 checksum verified."
+      fi
+    fi
+  else
+    log "No prebuilt GitHub Release asset found at ${base_url}/${asset_name} (HTTP 404)."
+    bundle_url="https://raw.githubusercontent.com/${NOX_RELEASE_REPO}/${raw_ref}/dist/nox.mjs"
+    if command -v node >/dev/null 2>&1 && download_file "$bundle_url" "${tmp_dir}/${asset_name}" 2>/dev/null; then
+      installed_mode="node-bundle"
+      log "Node.js detected ($(node -v)); falling back to compiled CLI bundle from ${raw_ref}/dist/nox.mjs."
+    else
+      fail "Release asset ${asset_name} was not found (404). Publish a release tag (e.g. v0.3.0) with compiled binaries to https://github.com/${NOX_RELEASE_REPO}/releases or install Node.js 18+ and run: npm install -g @manyambastudios/nox"
     fi
   fi
 
@@ -137,13 +149,20 @@ main() {
   chmod 755 "${tmp_dir}/${asset_name}"
   mv "${tmp_dir}/${asset_name}" "$dest_bin"
 
-  log "Installed nox to ${dest_bin}"
+  log "Installed nox (${installed_mode}) to ${dest_bin}"
   log "Running NO_COLOR=1 nox doctor..."
   NO_COLOR=1 "$dest_bin" doctor
 
+  existing_nox="$(command -v nox 2>/dev/null || true)"
+  if [ -n "$existing_nox" ] && [ "$existing_nox" != "$dest_bin" ]; then
+    printf '\n'
+    log "WARNING: Another 'nox' binary exists earlier in PATH at: ${existing_nox}"
+    log "Remove it or refresh your shell hash (hash -r) so 'nox' runs ${dest_bin}."
+  fi
+
   case ":$PATH:" in
     *":${install_dir}:"*)
-      log "Done! Run 'nox help' from anywhere."
+      log "Done! Run 'hash -r && nox help' from anywhere."
       ;;
     *)
       printf '\n'
